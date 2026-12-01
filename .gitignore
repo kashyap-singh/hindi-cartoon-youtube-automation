@@ -1,0 +1,35 @@
+# Python virtual environments
+venv/
+.venv/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Google / YouTube credentials
+token.json
+token_*.json
+client_secret.json
+client_secret*.json
+credentials.json
+credentials*.json
+config/token.json
+config/client_secret.json
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Generated episodes and pipeline data
+output/
+logs/
+data/pipeline_state/
+data/youtube_uploads/
+
+# Temporary and backup files
+*.log
+*.bak
+.DS_Store
