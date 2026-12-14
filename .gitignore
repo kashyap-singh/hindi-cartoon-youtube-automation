@@ -11,6 +11,7 @@ venv/
 
 # Google / YouTube credentials
 token.json
+token.json.*
 token_*.json
 client_secret.json
 client_secret*.json
@@ -32,4 +33,6 @@ data/youtube_uploads/
 # Temporary and backup files
 *.log
 *.bak
+*.backup
+*.save
 .DS_Store

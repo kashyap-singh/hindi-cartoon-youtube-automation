@@ -1,7 +1,10 @@
+import fcntl
 import json
+import os
 import shutil
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -13,6 +16,9 @@ MOTION_DIR = BASE_DIR / "output" / "motion"
 AUDIO_MIX_DIR = BASE_DIR / "output" / "audio_mix"
 SUBTITLE_DIR = BASE_DIR / "output" / "subtitles"
 FINAL_DIR = BASE_DIR / "output" / "final_videos"
+LOGS_DIR = BASE_DIR / "logs"
+STATE_DIR = BASE_DIR / "data" / "pipeline_state"
+LOCK_FILE = STATE_DIR / "pipeline.lock"
 
 EXPECTED_MUSIC = [
     "scene_01_intro.wav",
@@ -42,16 +48,112 @@ EXPECTED_SFX = [
 ]
 
 
+class TeeStream:
+    """Mirror writes to the original stream and an open log file."""
+
+    def __init__(self, stream, log_file):
+        self.stream = stream
+        self.log_file = log_file
+
+    def write(self, data):
+        self.stream.write(data)
+        self.log_file.write(data)
+
+    def flush(self):
+        self.stream.flush()
+        self.log_file.flush()
+
+    def isatty(self):
+        return self.stream.isatty()
+
+
+def setup_logging():
+    LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    log_path = LOGS_DIR / f"pipeline_{timestamp}.log"
+    latest_link = LOGS_DIR / "latest.log"
+
+    log_file = open(log_path, "a", encoding="utf-8", buffering=1)
+    sys.stdout = TeeStream(sys.stdout, log_file)
+    sys.stderr = TeeStream(sys.stderr, log_file)
+
+    try:
+        if latest_link.exists() or latest_link.is_symlink():
+            latest_link.unlink()
+        latest_link.symlink_to(log_path.name)
+    except OSError:
+        pass
+
+    return log_path
+
+
+def ensure_tool_paths():
+    """Ensure Homebrew and ffmpeg-full binaries are available on PATH."""
+    path_parts = os.environ.get("PATH", "").split(os.pathsep)
+    extra_dirs = []
+
+    for candidate in ("/opt/homebrew/bin", "/usr/local/bin"):
+        if Path(candidate).is_dir() and candidate not in path_parts:
+            extra_dirs.append(candidate)
+
+    for candidate in (
+        "/opt/homebrew/opt/ffmpeg-full/bin",
+        "/usr/local/opt/ffmpeg-full/bin",
+    ):
+        if Path(candidate).is_dir() and candidate not in path_parts:
+            extra_dirs.append(candidate)
+
+    if extra_dirs:
+        os.environ["PATH"] = os.pathsep.join(extra_dirs + path_parts)
+
+
+def acquire_pipeline_lock():
+    """Prevent concurrent pipeline runs from generating duplicate episodes."""
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    lock_handle = open(LOCK_FILE, "w", encoding="utf-8")
+
+    try:
+        fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as error:
+        lock_handle.close()
+        raise RuntimeError(
+            "Another pipeline process is already running "
+            f"(lock held on {LOCK_FILE})."
+        ) from error
+
+    lock_handle.write(f"{os.getpid()}\n")
+    lock_handle.flush()
+    return lock_handle
+
+
+def run_logged_command(cmd, **kwargs):
+    """Run a command in BASE_DIR and stream its combined output to the log."""
+    kwargs.setdefault("cwd", BASE_DIR)
+    process = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+        **kwargs,
+    )
+
+    assert process.stdout is not None
+    for line in process.stdout:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+
+    returncode = process.wait()
+    if returncode != 0:
+        raise subprocess.CalledProcessError(returncode, cmd)
+
+
 def run_module(module_name):
     print("\n" + "=" * 65)
     print(f"RUNNING: {module_name}")
     print("=" * 65)
 
-    subprocess.run(
-        [sys.executable, "-m", module_name],
-        cwd=BASE_DIR,
-        check=True,
-    )
+    run_logged_command([sys.executable, "-m", module_name])
 
 
 def require_files(paths, stage):
@@ -65,22 +167,41 @@ def require_files(paths, stage):
 
 
 def get_ffmpeg_tools():
+    ensure_tool_paths()
     brew = shutil.which("brew")
+    prefix = None
 
-    if not brew:
-        raise RuntimeError("Homebrew was not found.")
+    if brew:
+        try:
+            prefix = subprocess.check_output(
+                [brew, "--prefix", "ffmpeg-full"],
+                text=True,
+            ).strip()
+        except subprocess.CalledProcessError:
+            prefix = None
 
-    prefix = subprocess.check_output(
-        [brew, "--prefix", "ffmpeg-full"],
-        text=True,
-    ).strip()
+    candidates = []
+    if prefix:
+        candidates.append(Path(prefix) / "bin")
+    candidates.extend([
+        Path("/opt/homebrew/opt/ffmpeg-full/bin"),
+        Path("/usr/local/opt/ffmpeg-full/bin"),
+    ])
 
-    ffmpeg = Path(prefix) / "bin" / "ffmpeg"
-    ffprobe = Path(prefix) / "bin" / "ffprobe"
+    for bin_dir in candidates:
+        ffmpeg = bin_dir / "ffmpeg"
+        ffprobe = bin_dir / "ffprobe"
+        if ffmpeg.is_file() and ffprobe.is_file():
+            return ffmpeg, ffprobe
 
-    require_files([ffmpeg, ffprobe], "FFmpeg installation")
+    ffmpeg_path = shutil.which("ffmpeg")
+    ffprobe_path = shutil.which("ffprobe")
+    if ffmpeg_path and ffprobe_path:
+        return Path(ffmpeg_path), Path(ffprobe_path)
 
-    return ffmpeg, ffprobe
+    raise RuntimeError(
+        "FFmpeg (ffmpeg-full) was not found. Install via: brew install ffmpeg-full"
+    )
 
 
 def get_duration(ffprobe, media_file):
@@ -239,7 +360,7 @@ def render_video(story_id, expected_duration):
     final_video = output_folder / "cartoon_final.mp4"
 
     # Combine the full animation and final audio mix.
-    subprocess.run(
+    run_logged_command(
         [
             str(ffmpeg), "-y",
             "-i", str(motion_video),
@@ -252,9 +373,7 @@ def render_video(story_id, expected_duration):
             "-t", str(expected_duration),
             "-movflags", "+faststart",
             str(video_with_audio),
-        ],
-        cwd=BASE_DIR,
-        check=True,
+        ]
     )
 
     require_files([video_with_audio], "Audio/video muxing")
@@ -274,7 +393,7 @@ def render_video(story_id, expected_duration):
         "MarginV=45'"
     )
 
-    subprocess.run(
+    run_logged_command(
         [
             str(ffmpeg), "-y",
             "-i", str(video_with_audio),
@@ -285,9 +404,7 @@ def render_video(story_id, expected_duration):
             "-c:a", "copy",
             "-movflags", "+faststart",
             str(final_video),
-        ],
-        cwd=BASE_DIR,
-        check=True,
+        ]
     )
 
     require_files([final_video], "Subtitle rendering")
@@ -304,6 +421,20 @@ def render_video(story_id, expected_duration):
 
 
 def main():
+    os.chdir(BASE_DIR)
+    ensure_tool_paths()
+    lock_handle = acquire_pipeline_lock()
+
+    try:
+        _run_pipeline()
+    finally:
+        try:
+            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            lock_handle.close()
+
+
+def _run_pipeline():
 
     print("\n")
     print("=" * 65)
@@ -368,17 +499,15 @@ def main():
                     "Manual verification is required before retrying."
                 )
 
-            print("\\n[SKIP] Episode already uploaded. No duplicate upload.")
+            print("\n[SKIP] Episode already uploaded. No duplicate upload.")
 
-            subprocess.run(
+            run_logged_command(
                 [
                     sys.executable,
                     "-m",
                     "app.cleanup_episode",
                     story_id,
-                ],
-                cwd=BASE_DIR,
-                check=True,
+                ]
             )
 
             print("Existing YouTube upload verified. Cleanup checked.")
@@ -419,17 +548,15 @@ def main():
 
     # AUTO AUDIO PREFLIGHT
     # Validate voice durations before rendering motion.
-    print("\\nRunning automatic audio preflight...")
+    print("\nRunning automatic audio preflight...")
 
-    subprocess.run(
+    run_logged_command(
         [
             sys.executable,
             "-m",
             "app.audio_preflight",
             story_id,
-        ],
-        cwd=BASE_DIR,
-        check=True,
+        ]
     )
 
     # Reload story because preflight may have adjusted scene durations.
@@ -437,7 +564,7 @@ def main():
     scenes = story["scenes"]
 
     print(
-        f"\\nUpdated expected video duration: "
+        f"\nUpdated expected video duration: "
         f"{expected_duration:.2f}s"
     )
 
@@ -518,44 +645,38 @@ def main():
         print("\n[SKIP] Thumbnail already exists.")
     else:
         print("\nGenerating episode thumbnail...")
-        subprocess.run(
+        run_logged_command(
             [
                 sys.executable,
                 "-m",
                 "app.thumbnail_generator",
                 story_id,
-            ],
-            cwd=BASE_DIR,
-            check=True,
+            ]
         )
         require_files([thumbnail], "Thumbnail generation")
 
     # 9. Automatic YouTube upload and scheduling.
     print("\nStarting automatic YouTube publishing...")
 
-    subprocess.run(
+    run_logged_command(
         [
             sys.executable,
             "-m",
             "app.youtube_uploader",
             story_id,
-        ],
-        cwd=BASE_DIR,
-        check=True,
+        ]
     )
 
     # 10. Verify YouTube upload and clean generated episode files.
-    print("\\nVerifying YouTube upload before local cleanup...")
+    print("\nVerifying YouTube upload before local cleanup...")
 
-    subprocess.run(
+    run_logged_command(
         [
             sys.executable,
             "-m",
             "app.cleanup_episode",
             story_id,
-        ],
-        cwd=BASE_DIR,
-        check=True,
+        ]
     )
 
     print("\n")
@@ -570,6 +691,9 @@ def main():
 
 
 if __name__ == "__main__":
+    log_path = setup_logging()
+    print(f"Logging pipeline output to: {log_path}")
+
     try:
         main()
     except KeyboardInterrupt:

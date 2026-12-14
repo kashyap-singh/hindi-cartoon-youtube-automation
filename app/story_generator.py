@@ -1,6 +1,7 @@
 
 import os
 import json
+import sys
 import time
 from datetime import datetime
 
@@ -128,7 +129,7 @@ def generate_story(max_attempts=3):
     last_error = None
 
     for model in MODELS:
-        print(f"\\nUsing Gemini model: {model}")
+        print(f"\nUsing Gemini model: {model}")
 
         for attempt in range(1, max_attempts + 1):
             try:
@@ -167,7 +168,7 @@ def generate_story(max_attempts=3):
 
                 story["actual_scene_duration_seconds"] = total_duration
 
-                print("\\nStory generated successfully!")
+                print("\nStory generated successfully!")
                 print("Model used:", model)
                 print("Title:", story["title"])
                 print("Number of scenes:", len(story["scenes"]))
@@ -175,9 +176,9 @@ def generate_story(max_attempts=3):
 
                 return story
 
-            except errors.ServerError as e:
+            except errors.APIError as e:
                 last_error = e
-                print("Gemini server error:", e)
+                print("Gemini API error:", e)
 
                 if attempt < max_attempts:
                     wait_time = attempt * 10
@@ -186,7 +187,7 @@ def generate_story(max_attempts=3):
                 else:
                     print(f"{model} unavailable after retries.")
 
-            except (json.JSONDecodeError, ValueError, KeyError) as e:
+            except (json.JSONDecodeError, ValueError, KeyError, OSError) as e:
                 last_error = e
                 print("Story validation error:", e)
 
@@ -237,3 +238,4 @@ if __name__ == "__main__":
 
     except Exception as e:
         print("\nStory generation failed:", e)
+        sys.exit(1)

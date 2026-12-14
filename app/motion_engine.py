@@ -1,8 +1,9 @@
 
 import json
 import math
-import subprocess
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 # --------------------------------------------------
@@ -135,6 +136,23 @@ def get_motion_filter(motion, frames):
     )
 
 
+def get_ffmpeg_binary():
+    for candidate in (
+        "/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg",
+        "/usr/local/opt/ffmpeg-full/bin/ffmpeg",
+    ):
+        if Path(candidate).is_file():
+            return candidate
+
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg:
+        return ffmpeg
+
+    raise FileNotFoundError(
+        "ffmpeg binary not found. Install ffmpeg-full via Homebrew."
+    )
+
+
 # --------------------------------------------------
 # GENERATE ONE ANIMATED SCENE
 # --------------------------------------------------
@@ -146,7 +164,7 @@ def generate_scene(image_path, output_path, duration, motion):
     video_filter = get_motion_filter(motion, frames)
 
     command = [
-        "ffmpeg",
+        get_ffmpeg_binary(),
         "-y",
         "-loop", "1",
         "-framerate", str(FPS),
@@ -186,7 +204,7 @@ def combine_scenes(scene_videos, output_path):
             file.write(f"file '{video.resolve()}'\n")
 
     command = [
-        "ffmpeg",
+        get_ffmpeg_binary(),
         "-y",
         "-f", "concat",
         "-safe", "0",
@@ -239,7 +257,7 @@ def combine_scenes_with_transitions(scene_videos, durations, output_path):
         elapsed += durations[index] - transition_duration
 
     command = [
-        "ffmpeg",
+        get_ffmpeg_binary(),
         "-y",
         *inputs,
         "-filter_complex",

@@ -4,6 +4,7 @@ import json
 import glob
 import asyncio
 import re
+import sys
 import time
 
 import edge_tts
@@ -389,8 +390,10 @@ if __name__ == "__main__":
 
     except KeyboardInterrupt:
         print("\nVoice generation cancelled.")
+        sys.exit(130)
 
     except Exception as error:
         print("\nVoice generation failed:")
         print(error)
+        sys.exit(1)
 
