@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 from datetime import datetime, time, timedelta
 from pathlib import Path
@@ -31,13 +32,20 @@ def get_publish_time():
     if now.time() >= time(17, 0):
         publish_date += timedelta(days=1)
 
-    publish_local = datetime.combine(
+    # Monthly batches can require a minimum publication date.
+    not_before = os.getenv("YOUTUBE_PUBLISH_NOT_BEFORE")
+
+    if not_before:
+        minimum_date = datetime.strptime(
+            not_before, "%Y-%m-%d"
+        ).date()
+        publish_date = max(publish_date, minimum_date)
+
+    return datetime.combine(
         publish_date,
         time(17, 0),
         tzinfo=TIMEZONE,
     )
-
-    return publish_local
 
 
 def get_youtube_service():
@@ -130,14 +138,6 @@ def main():
         "kids and family entertainment",
     ]
 
-    publish_local = get_publish_time()
-    publish_utc = (
-        publish_local
-        .astimezone(ZoneInfo("UTC"))
-        .isoformat(timespec="seconds")
-        .replace("+00:00", "Z")
-    )
-
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     state_file = UPLOAD_DIR / f"{story_id}.json"
 
@@ -145,6 +145,21 @@ def main():
 
     if state_file.exists():
         state = json.loads(state_file.read_text(encoding="utf-8"))
+
+    # Preserve the original schedule when resuming an existing upload.
+    if state.get("scheduled_publish_at"):
+        publish_utc = state["scheduled_publish_at"]
+        publish_local = datetime.fromisoformat(
+            publish_utc.replace("Z", "+00:00")
+        ).astimezone(TIMEZONE)
+    else:
+        publish_local = get_publish_time()
+        publish_utc = (
+            publish_local
+            .astimezone(ZoneInfo("UTC"))
+            .isoformat(timespec="seconds")
+            .replace("+00:00", "Z")
+        )
 
     print("\n" + "=" * 60)
     print("             YOUTUBE PUBLISHING")

@@ -1,5 +1,7 @@
+
 from pathlib import Path
 
+from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -26,13 +28,26 @@ def main():
             str(TOKEN_FILE), SCOPES
         )
 
-    if credentials and credentials.expired and credentials.refresh_token:
-        credentials.refresh(Request())
+        if credentials.expired and credentials.refresh_token:
+            try:
+                credentials.refresh(Request())
+                print("Existing OAuth token refreshed successfully.")
+
+            except RefreshError as error:
+                if "invalid_grant" not in str(error):
+                    raise
+
+                print(
+                    "Existing refresh token is invalid or revoked. "
+                    "Starting fresh Google authorization."
+                )
+                credentials = None
 
     if not credentials or not credentials.valid:
         flow = InstalledAppFlow.from_client_secrets_file(
             str(CLIENT_SECRET), SCOPES
         )
+
         credentials = flow.run_local_server(
             port=0,
             prompt="consent",
@@ -59,7 +74,7 @@ def main():
         print("Channel:", channel["snippet"]["title"])
         print("Channel ID:", channel["id"])
 
-    print("\nOAuth token saved securely in token.json.")
+    print("\nOAuth token saved successfully.")
 
 
 if __name__ == "__main__":
